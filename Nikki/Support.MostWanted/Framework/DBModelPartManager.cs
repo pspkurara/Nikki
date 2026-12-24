@@ -92,10 +92,11 @@ namespace Nikki.Support.MostWanted.Framework
 			return result;
 		}
 
-		private Dictionary<int, int> MakeStringList(string mark, out byte[] string_buffer)
+		private Dictionary<int, int> MakeStringList(List<DBModelPart> models, string mark, out byte[] string_buffer)
 		{
 			// Prepare stack
 			var string_dict = new Dictionary<int, int>();
+			var string_values = new Dictionary<int, string>();
 			string_buffer = null;
 			int length = 0;
 			int empty = String.Empty.GetHashCode();
@@ -121,6 +122,7 @@ namespace Nikki.Support.MostWanted.Framework
 				{
 					
 					string_dict[key] = len >> 2; // write position to dictionary
+					string_values[key] = value;
 					len += value.Length + 1;     // increase length
 					int diff = 4 - len % 4;      // calculate padding
 					if (diff != 4) len += diff;  // add padding
@@ -128,13 +130,20 @@ namespace Nikki.Support.MostWanted.Framework
 					bw.FillBuffer(4);            // fill buffer to % 4
 				
 				}
+				else if (string_values.TryGetValue(key, out var same) && same != value)
+				{
+
+					// Hash codes of strings are different in every run
+					throw new InvalidOperationException($"Strings {same} and {value} have the same hash code. Nothing was saved; restart and try again");
+
+				}
 				
 				return len;
 			
 			});
 
 			// Iterate through each model in the database
-			foreach (var model in this)
+			foreach (var model in models)
 			{
 				
 				// Iterate through each RealCarPart in a model
@@ -203,21 +212,21 @@ namespace Nikki.Support.MostWanted.Framework
 			return string_dict;
 		}
 
-		private Dictionary<int, int> MakeOffsetList(Dictionary<int, int> attrib_dict, out byte[] offset_buffer)
+		private List<int> MakeOffsetList(List<DBModelPart> models, Dictionary<int, int> string_dict,
+			Dictionary<ulong, int> attrib_dict, out byte[] offset_buffer)
 		{
 			// Initialize stack
-			var offset_map = new Dictionary<int, int>();  // CPOffset to AttribOffset
-			var offset_dict = new Dictionary<int, int>(); // RealCarPart to AttribOffset
+			var offset_map = new Dictionary<CPOffset, int>(); // CPOffset to AttribOffset
+			var offset_list = new List<int>();                // AttribOffset of each RealCarPart
 			offset_buffer = null;
 			int length = 0;
-			int key = 0;
 
 			// Initialize streams
 			using var ms = new MemoryStream();
 			using var bw = new BinaryWriter(ms);
 
 			// Iterate through every model in the database
-			foreach (var model in this)
+			foreach (var model in models)
 			{
 				
 				// Iterate through every RealCarPart in a model
@@ -228,7 +237,7 @@ namespace Nikki.Support.MostWanted.Framework
 					if (realpart.Attributes.Count == 0)
 					{
 					
-						offset_dict[realpart.GetHashCode()] = -1;
+						offset_list.Add(-1);
 						continue;
 					
 					}
@@ -239,17 +248,15 @@ namespace Nikki.Support.MostWanted.Framework
 					foreach (var attrib in realpart.Attributes)
 					{
 					
-						var index = attrib_dict[attrib.GetHashCode()]; // get index
-						offset.AttribOffsets.Add((ushort)index);       // add to CPOffset
+						var index = attrib_dict[GetBytes(attrib, string_dict)]; // get index
+						offset.AttribOffsets.Add(ToUInt16(index, 0xFFFF, "attributes"));  // add to CPOffset
 					
 					}
 
-					key = offset.GetHashCode();
-					
-					if (!offset_map.ContainsKey(key)) // if CPOffset exists, skip
+					if (!offset_map.ContainsKey(offset)) // if CPOffset exists, skip
 					{
 					
-						offset_map[key] = length; // write length to map
+						offset_map[offset] = length; // write length to map
 						bw.Write((ushort)offset.AttribOffsets.Count); // write count
 
 						foreach (var attrib in offset.AttribOffsets)  // write all attributes
@@ -263,7 +270,7 @@ namespace Nikki.Support.MostWanted.Framework
 					
 					}
 
-					offset_dict[realpart.GetHashCode()] = offset_map[key]; // store to main map
+					offset_list.Add(offset_map[offset]); // store to main list
 				
 				}
 			
@@ -274,23 +281,22 @@ namespace Nikki.Support.MostWanted.Framework
 			if (dif != 0x10) bw.WriteBytes(0, dif);
 
 			offset_buffer = ms.ToArray();
-			return offset_dict;
+			return offset_list;
 		}
 
-		private Dictionary<int, int> MakeAttribList(Dictionary<int, int> string_dict, out byte[] attrib_buffer)
+		private Dictionary<ulong, int> MakeAttribList(List<DBModelPart> models, Dictionary<int, int> string_dict, out byte[] attrib_buffer)
 		{
 			// Initialize stack
-			var attrib_list = new Dictionary<int, int>();
+			var attrib_list = new Dictionary<ulong, int>();
 			attrib_buffer = null;
 			int length = 0;
-			int key = 0;
 
 			// Initialize attrib stream
 			using var ms = new MemoryStream();
 			using var bw = new BinaryWriter(ms);
 
 			// Iterate through each model in the database
-			foreach (var model in this)
+			foreach (var model in models)
 			{
 
 				// Iterate through each RealCarPart in a model
@@ -304,13 +310,13 @@ namespace Nikki.Support.MostWanted.Framework
 					foreach (var attribute in realpart.Attributes)
 					{
 					
-						key = attribute.GetHashCode();
+						var key = GetBytes(attribute, string_dict);
 						
 						if (!attrib_list.ContainsKey(key)) // if it already exists, skip
 						{
 						
 							attrib_list[key] = length++;
-							attribute.Assemble(bw, string_dict);
+							bw.Write(key);
 						
 						}
 					
@@ -328,10 +334,10 @@ namespace Nikki.Support.MostWanted.Framework
 			return attrib_list;
 		}
 
-		private Dictionary<int, int> MakeStructList(Dictionary<int, int> string_dict, out byte[] struct_buffer)
+		private Dictionary<(ulong, ulong, ulong), int> MakeStructList(List<DBModelPart> models, Dictionary<int, int> string_dict, out byte[] struct_buffer)
 		{
 			// Initialize stack
-			var struct_dict = new Dictionary<int, int>();
+			var struct_dict = new Dictionary<(ulong, ulong, ulong), int>();
 			struct_buffer = null;
 			int length = 0;
 
@@ -340,7 +346,7 @@ namespace Nikki.Support.MostWanted.Framework
 			using var bw = new BinaryWriter(ms);
 
 			// Iterate through every model in the database
-			foreach (var model in this)
+			foreach (var model in models)
 			{
 				
 				// Iterate through every RealCarPart in a model
@@ -350,7 +356,7 @@ namespace Nikki.Support.MostWanted.Framework
 					// If Struct should not be written, skip
 					if (realpart.LodStruct.Exists == eBoolean.False) continue;
 
-					int key = realpart.LodStruct.GetHashCode(); // get HashCode of the struct
+					var key = GetBytes(realpart.LodStruct, string_dict); // get bytes of the struct
 					
 					if (!struct_dict.ContainsKey(key))       // if it exists, skip
 					{
@@ -372,10 +378,10 @@ namespace Nikki.Support.MostWanted.Framework
 			return struct_dict;
 		}
 
-		private int MakeModelsList(out byte[] models_buffer)
+		private int MakeModelsList(List<DBModelPart> models, out byte[] models_buffer)
 		{
 			// Precalculate size; offset should be at 0xC
-			var size = this.Count * 4;
+			var size = models.Count * 4;
 			var dif = 0x10 - (size + 4) % 0x10;
 			if (dif != 0x10) size += dif;
 			models_buffer = new byte[size];
@@ -385,19 +391,19 @@ namespace Nikki.Support.MostWanted.Framework
 			using var bw = new BinaryWriter(ms);
 
 			// Write all BinKeys of models
-			for (int loop = 0; loop < this.Count; ++loop)
+			for (int loop = 0; loop < models.Count; ++loop)
 			{
 
-				bw.Write(this[loop].BinKey);
+				bw.Write(models[loop].BinKey);
 
 			}
 
 			// Return prepared list
-			return this.Count;
+			return models.Count;
 		}
 
-		private int MakeCPPartList(Dictionary<int, int> string_dict, Dictionary<int, int> offset_dict,
-			Dictionary<int, int> struct_dict, out byte[] cppart_buffer)
+		private int MakeCPPartList(List<DBModelPart> models, Dictionary<int, int> string_dict, List<int> offset_list,
+			Dictionary<(ulong, ulong, ulong), int> struct_dict, out byte[] cppart_buffer)
 		{
 			// Initialize stack
 			cppart_buffer = null;
@@ -412,7 +418,7 @@ namespace Nikki.Support.MostWanted.Framework
 
 			byte count = 0;
 			// Iterate through every model in the database
-			foreach (var model in this)
+			foreach (var model in models)
 			{
 				
 				// Iterate through every RealCarPart in a model
@@ -427,13 +433,13 @@ namespace Nikki.Support.MostWanted.Framework
 
 					// Write offsets
 					key = realpart.DebugName?.GetHashCode() ?? empty;
-					bw.Write((ushort)string_dict[key]);
+					bw.Write(ToUInt16(string_dict[key], 0xFFFF, "part name strings"));
 
 					if (realpart.Attributes.Count == 0) bw.Write(negative);
-					else bw.Write((ushort)offset_dict[realpart.GetHashCode()]);
+					else bw.Write(ToUInt16(offset_list[length], 0xFFFE, "attribute lists"));
 					
 					if (realpart.LodStruct.Exists == eBoolean.False) bw.Write(negative);
-					else bw.Write((ushort)struct_dict[realpart.LodStruct.GetHashCode()]);
+					else bw.Write(ToUInt16(struct_dict[GetBytes(realpart.LodStruct, string_dict)], 0xFFFE, "model names"));
 
 					++length;
 				
@@ -451,7 +457,7 @@ namespace Nikki.Support.MostWanted.Framework
 			return length;
 		}
 
-		private int MakeCustomAttrList(out byte[] custattr_buffer)
+		private int MakeCustomAttrList(List<DBModelPart> models, out byte[] custattr_buffer)
 		{
 			custattr_buffer = null;
 			var map = new Dictionary<int, CustomAttribute>();
@@ -461,7 +467,7 @@ namespace Nikki.Support.MostWanted.Framework
 			bw.Write(-1); // total number of custom attributes
 			int count = 0;
 
-			foreach (var model in this)
+			foreach (var model in models)
 			{
 
 				foreach (var part in model.ModelCarParts)
@@ -739,6 +745,132 @@ namespace Nikki.Support.MostWanted.Framework
 
 		#endregion
 
+		#region Car Type Folding
+
+		// A part stores the number of its car type in one byte, and 0xFF means "none" to the game. Past
+		// 255 car types, the ones at the end are written as a single collection: before the parts of each
+		// car type comes a marker part, whose label is the name of that car type. Versions that do not know
+		// about this read, edit and write such a table without damage, since to them it is a normal
+		// collection. The game needs a plugin to find the car types inside of it.
+
+		/// <summary>
+		/// Maximum number of car types that the table can store without folding.
+		/// </summary>
+		public const int MaxCarTypes = 255;
+
+		/// <summary>
+		/// Number of car types that stay as they are once the table is folded. The rest of the
+		/// numbers is left free, so that versions that do not fold can still add car types.
+		/// </summary>
+		public const int UnfoldedCarTypes = 240;
+
+		/// <summary>
+		/// Name of the collection that stores folded car types.
+		/// </summary>
+		public const string FoldedCollection = "MORE_CAR_TYPES";
+
+		/// <summary>
+		/// Debug name of the marker part before the parts of each folded car type.
+		/// </summary>
+		public const string FoldedMarker = "CAR_TYPE_BEGIN";
+
+		/// <summary>
+		/// True if the table is folded when it is saved, and the game needs a plugin to read it.
+		/// </summary>
+		public bool IsFolded => this.Count > MaxCarTypes;
+
+		private List<DBModelPart> FoldCarTypes()
+		{
+			var result = new List<DBModelPart>(this);
+			if (!this.IsFolded) return result;
+
+			var folded = new DBModelPart() { CollectionName = FoldedCollection };
+
+			for (int loop = UnfoldedCarTypes; loop < this.Count; ++loop)
+			{
+
+				folded.ModelCarParts.Add(new Parts.CarParts.RealCarPart(folded)
+				{
+					PartLabel = this[loop].CollectionName,
+					DebugName = FoldedMarker,
+				});
+
+				folded.ModelCarParts.AddRange(this[loop].ModelCarParts);
+
+			}
+
+			result.RemoveRange(UnfoldedCarTypes, result.Count - UnfoldedCarTypes);
+			result.Add(folded);
+			return result;
+		}
+
+		private void UnfoldCarTypes()
+		{
+			var key = FoldedCollection.BinHash();
+			var known = new HashSet<uint>();
+			DBModelPart folded = null;
+
+			foreach (var model in this)
+			{
+
+				if (model.BinKey == key) folded = model;
+				known.Add(model.BinKey);
+
+			}
+
+			if (folded is null) return;
+			this.Remove(folded);
+
+			DBModelPart current = null;
+
+			foreach (Parts.CarParts.RealCarPart part in folded.ModelCarParts)
+			{
+
+				if (part.DebugName == FoldedMarker)
+				{
+
+					current = new DBModelPart() { CollectionName = part.PartLabel, Manager = this };
+
+					// A collection of the same name outside is newer: it was added by a version that does not fold
+					if (known.Add(current.BinKey)) this.Add(current);
+					continue;
+
+				}
+
+				if (current is null) throw new InvalidDataException($"{FoldedCollection} does not begin with a {FoldedMarker} part");
+				part.Model = current;
+				current.ModelCarParts.Add(part);
+
+			}
+		}
+
+		private static ulong GetBytes(CPAttribute attribute, Dictionary<int, int> string_dict)
+		{
+			using var ms = new MemoryStream(8);
+			using var bw = new BinaryWriter(ms);
+			attribute.Assemble(bw, string_dict);
+			if (ms.Length != 8) throw new InvalidDataException($"Attribute {attribute} takes {ms.Length} bytes instead of 8");
+			return BitConverter.ToUInt64(ms.GetBuffer(), 0);
+		}
+
+		private static (ulong, ulong, ulong) GetBytes(Parts.CarParts.CPStruct cpstr, Dictionary<int, int> string_dict)
+		{
+			using var ms = new MemoryStream(0x18);
+			using var bw = new BinaryWriter(ms);
+			cpstr.Assemble(bw, string_dict);
+			if (ms.Length != 0x18) throw new InvalidDataException($"Model name takes {ms.Length} bytes instead of 24");
+			var array = ms.GetBuffer();
+			return (BitConverter.ToUInt64(array, 0), BitConverter.ToUInt64(array, 8), BitConverter.ToUInt64(array, 16));
+		}
+
+		private static ushort ToUInt16(int value, int max, string what)
+		{
+			if (value > max) throw new OverflowException($"DBModelParts have too many {what}: the table can not refer past {max}");
+			return (ushort)value;
+		}
+
+		#endregion
+
 		/// <summary>
 		/// Assembles entire root of <see cref="DBModelPart"/> into a byte array and 
 		/// writes it with <see cref="BinaryWriter"/> provided.
@@ -747,26 +879,29 @@ namespace Nikki.Support.MostWanted.Framework
 		/// <param name="mark">Watermark written when saving.</param>
 		private void Encode(BinaryWriter bw, string mark)
 		{
+			// Get collections the way they are stored
+			var models = this.FoldCarTypes();
+
 			// Get string map
-			var string_dict = this.MakeStringList(mark, out var string_buffer);
+			var string_dict = this.MakeStringList(models, mark, out var string_buffer);
 
 			// Get struct map
-			var struct_dict = this.MakeStructList(string_dict, out var struct_buffer);
+			var struct_dict = this.MakeStructList(models, string_dict, out var struct_buffer);
 
 			// Get attribute map
-			var attrib_dict = this.MakeAttribList(string_dict, out var attrib_buffer);
+			var attrib_dict = this.MakeAttribList(models, string_dict, out var attrib_buffer);
 
 			// Get offset map
-			var offset_dict = this.MakeOffsetList(attrib_dict, out var offset_buffer);
+			var offset_list = this.MakeOffsetList(models, string_dict, attrib_dict, out var offset_buffer);
 
 			// Get models list
-			var nummodels = this.MakeModelsList(out var models_buffer);
+			var nummodels = this.MakeModelsList(models, out var models_buffer);
 
 			// Get temppart list
-			var numparts = this.MakeCPPartList(string_dict, offset_dict, struct_dict, out var cppart_buffer);
+			var numparts = this.MakeCPPartList(models, string_dict, offset_list, struct_dict, out var cppart_buffer);
 
 			// Get custom attribute list
-			var custattrs = this.MakeCustomAttrList(out var custat_buffer);
+			var custattrs = this.MakeCustomAttrList(models, out var custat_buffer);
 
 			// Get header
 			var header_buffer = this.MakeHeader(attrib_dict.Count, nummodels, struct_dict.Count, numparts);
@@ -929,6 +1064,7 @@ namespace Nikki.Support.MostWanted.Framework
 
 			}
 
+			this.UnfoldCarTypes();
 			br.BaseStream.Position = position + size;
 		}
 

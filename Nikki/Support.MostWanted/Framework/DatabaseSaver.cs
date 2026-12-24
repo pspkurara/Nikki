@@ -94,8 +94,14 @@ namespace Nikki.Support.MostWanted.Framework
 			if (compressed) buffer = Interop.Decompress(buffer);
 			using var ms = new MemoryStream(buffer);
 			using var br = new BinaryReader(ms);
-			using var bw = new BinaryWriter(File.Open(this._options.File, FileMode.Create));
+			using var result = new MemoryStream(buffer.Length);
+			using var bw = new BinaryWriter(result);
 			this.Assemble(bw, br);
+
+			// The file is only touched once everything has been assembled
+			bw.Flush();
+			using var fs = File.Open(this._options.File, FileMode.Create);
+			result.WriteTo(fs);
 		}
 
 		private void Assemble(BinaryWriter bw, BinaryReader br)
